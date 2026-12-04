@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShelfWise — Classroom & Community Library Tracker</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Auth View -->
+  <main id="auth-view" class="auth-shell hidden">
+    <section class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-mark" aria-hidden="true">SW</div>
+        <div>
+          <h1>ShelfWise</h1>
+          <p class="muted">Classroom &amp; Community Library Tracker</p>
+        </div>
+      </div>
+
+      <p class="auth-intro">
+        Catalog books by ISBN or Dewey Decimal, track check-ins and due dates, manage borrower cards and hold waitlists, and keep everything saved in your library account.
+      </p>
+
+      <div class="segmented" role="tablist">
+        <button type="button" class="seg-btn active" data-auth-tab="login">Sign In</button>
+        <button type="button" class="seg-btn" data-auth-tab="register">Create Account</button>
+      </div>
+
+      <form id="login-form" class="stack-form">
+        <label>
+          <span>Username</span>
+          <input type="text" name="username" required autocomplete="username" placeholder="e.g. ms_taylor" />
+        </label>
+        <label>
+          <span>Password</span>
+          <input type="password" name="password" required autocomplete="current-password" placeholder="Enter your password" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Sign In to Library</button>
+      </form>
+
+      <form id="register-form" class="stack-form hidden">
+        <label>
+          <span>Library Name</span>
+          <input type="text" name="library_name" required placeholder="e.g. Room 204 Classroom Library" value="My Classroom Library" />
+        </label>
+        <div class="grid-2">
+          <label>
+            <span>Librarian / Your Name</span>
+            <input type="text" name="display_name" required placeholder="e.g. Ms. Taylor" />
+          </label>
+          <label>
+            <span>Default Loan (Days)</span>
+            <input type="number" name="default_loan_days" min="1" max="90" value="14" required />
+          </label>
+        </div>
+        <label>
+          <span>Username</span>
+          <input type="text" name="username" required autocomplete="username" placeholder="Choose a username" />
+        </label>
+        <label>
+          <span>Password</span>
+          <input type="password" name="password" required minlength="4" autocomplete="new-password" placeholder="At least 4 characters" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Create Library Account</button>
+      </form>
+
+      <div id="auth-error" class="inline-alert error hidden"></div>
+    </section>
+  </main>
+
+  <!-- App Shell -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-cluster">
+          <div class="brand-mark" aria-hidden="true">SW</div>
+          <div>
+            <div class="library-title-row">
+              <h1 id="library-name-heading">My Library</h1>
+              <span id="librarian-badge" class="pill pill-neutral"></span>
+            </div>
+            <p class="subtitle">Catalog, circulation, patrons &amp; holds saved automatically</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-quick-checkout" class="btn btn-secondary">Check Out / Return</button>
+          <button type="button" id="btn-add-book" class="btn btn-primary">+ Add Book</button>
+          <button type="button" id="btn-settings" class="btn btn-ghost" title="Library Settings & Backup">Settings</button>
+          <button type="button" id="btn-logout" class="btn btn-ghost">Sign Out</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-container">
+      <!-- Stats Strip -->
+      <section class="stats-grid" aria-label="Library overview">
+        <button type="button" class="stat-card" data-stat-filter="all">
+          <span class="stat-label">Catalog</span>
+          <strong id="stat-titles" class="stat-value">0</strong>
+          <span id="stat-copies" class="stat-sub">0 copies total</span>
+        </button>
+        <button type="button" class="stat-card" data-stat-filter="available">
+          <span class="stat-label">Available</span>
+          <strong id="stat-available" class="stat-value text-emerald">0</strong>
+          <span class="stat-sub">Ready on shelf</span>
+        </button>
+        <button type="button" class="stat-card" data-stat-filter="checked_out">
+          <span class="stat-label">Checked Out</span>
+          <strong id="stat-checked-out" class="stat-value text-amber">0</strong>
+          <span class="stat-sub">Active loans</span>
+        </button>
+        <button type="button" class="stat-card" data-stat-filter="overdue">
+          <span class="stat-label">Overdue</span>
+          <strong id="stat-overdue" class="stat-value text-crimson">0</strong>
+          <span class="stat-sub">Needs follow-up</span>
+        </button>
+        <button type="button" class="stat-card" data-stat-tab="holds">
+          <span class="stat-label">Holds Queue</span>
+          <strong id="stat-holds" class="stat-value text-indigo">0</strong>
+          <span id="stat-patrons" class="stat-sub">0 borrowers</span>
+        </button>
+      </section>
+
+      <!-- Navigation Tabs -->
+      <nav class="nav-tabs" aria-label="Library sections">
+        <button type="button" class="nav-tab active" data-tab="catalog">Book Catalog</button>
+        <button type="button" class="nav-tab" data-tab="circulation">Circulation Desk</button>
+        <button type="button" class="nav-tab" data-tab="patrons">Borrowers &amp; Cards</button>
+        <button type="button" class="nav-tab" data-tab="holds">Holds &amp; Waitlist <span id="tab-holds-badge" class="badge hidden">0</span></button>
+        <button type="button" class="nav-tab" data-tab="shelves">Shelves &amp; Activity</button>
+      </nav>
+
+      <!-- Tab: Catalog -->
+      <section id="tab-catalog" class="tab-panel">
+        <div class="toolbar">
+          <div class="search-wrap">
+            <input type="search" id="catalog-search" placeholder="Search by title, author, ISBN, shelf, or borrower..." />
+          </div>
+          <div class="filter-group">
+            <select id="filter-status" aria-label="Availability filter">
+              <option value="all">All Books</option>
+              <option value="available">Available Only</option>
+              <option value="checked_out">Checked Out</option>
+              <option value="overdue">Overdue</option>
+              <option value="on_hold">Has Holds</option>
+            </select>
+            <select id="filter-dewey" aria-label="Dewey Decimal filter">
+              <option value="">All Dewey / Sections</option>
+            </select>
+            <select id="filter-shelf" aria-label="Shelf location filter">
+              <option value="">All Shelves / Bins</option>
+            </select>
+            <div class="view-toggle" role="group" aria-label="View mode">
+              <button type="button" class="view-btn active" data-view="grid">Cards</button>
+              <button type="button" class="view-btn" data-view="table">List</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="empty-onboarding" class="onboarding-card hidden">
+          <h2>Welcome to your library!</h2>
+          <p>Your catalog is empty right now. Add your first book manually or by ISBN, or load a ready-to-explore sample classroom library.</p>
+          <div class="onboarding-actions">
+            <button type="button" id="btn-empty-add-book" class="btn btn-primary">+ Add First Book</button>
+            <button type="button" id="btn-seed-sample" class="btn btn-secondary">Load Sample Classroom Library (10 Books)</button>
+          </div>
+        </div>
+
+        <div id="catalog-grid" class="book-grid"></div>
+        <div id="catalog-table-wrap" class="table-wrap hidden">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Title &amp; Author</th>
+                <th>Dewey / Shelf</th>
+                <th>Copies</th>
+                <th>Status &amp; Borrower</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="catalog-table-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: Circulation Desk -->
+      <section id="tab-circulation" class="tab-panel hidden">
+        <div class="desk-grid">
+          <div class="panel-card">
+            <h2>Quick Circulation Desk</h2>
+            <p class="muted small">Scan a barcode or pick a book and borrower to check out in seconds.</p>
+            <form id="desk-checkout-form" class="stack-form">
+              <label>
+                <span>Select Book (or type title/ISBN)</span>
+                <select id="desk-book-select" name="book_id" required></select>
+              </label>
+              <label>
+                <span>Borrower Name (existing or new)</span>
+                <input type="text" id="desk-patron-input" name="patron_name" list="patron-datalist" required placeholder="Type student or borrower name..." />
+              </label>
+              <div class="grid-2">
+                <label>
+                  <span>Class / Group (optional)</span>
+                  <input type="text" name="group_label" placeholder="e.g. Room 204" />
+                </label>
+                <label>
+                  <span>Due Date</span>
+                  <input type="date" id="desk-due-date" name="due_date" required />
+                </label>
+              </div>
+              <button type="submit" class="btn btn-primary btn-full">Check Out Book</button>
+            </form>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>Borrowed &amp; Overdue Books</h2>
+                <p class="muted small">One-click Check In or Renew</p>
+              </div>
+              <div class="segmented compact">
+                <button type="button" class="seg-btn active" data-loan-scope="active">Active</button>
+                <button type="button" class="seg-btn" data-loan-scope="overdue">Overdue</button>
+                <button type="button" class="seg-btn" data-loan-scope="returned">History</button>
+              </div>
+            </div>
+            <div id="loans-list" class="loans-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab: Patrons -->
+      <section id="tab-patrons" class="tab-panel hidden">
+        <div class="toolbar">
+          <div class="search-wrap">
+            <input type="search" id="patron-search" placeholder="Search borrowers by name, card #, or class/group..." />
+          </div>
+          <button type="button" id="btn-add-patron" class="btn btn-primary">+ Add Borrower</button>
+        </div>
+        <div id="patrons-grid" class="patrons-grid"></div>
+      </section>
+
+      <!-- Tab: Holds -->
+      <section id="tab-holds" class="tab-panel hidden">
+        <div class="panel-card">
+          <div class="panel-header">
+            <div>
+              <h2>Holds &amp; Waitlist Queue</h2>
+              <p class="muted small">When a checked-out book is returned, the next waiting borrower is automatically marked Ready for Pickup.</p>
+            </div>
+            <button type="button" id="btn-new-hold" class="btn btn-primary">+ Place Hold</button>
+          </div>
+          <div id="holds-list" class="holds-list"></div>
+        </div>
+      </section>
+
+      <!-- Tab: Shelves & Activity -->
+      <section id="tab-shelves" class="tab-panel hidden">
+        <div class="desk-grid">
+          <div class="panel-card">
+            <h2>Dewey &amp; Shelf Organization</h2>
+            <p class="muted small">Click any section or shelf to filter the catalog.</p>
+            <div id="shelf-breakdown" class="breakdown-list"></div>
+          </div>
+          <div class="panel-card">
+            <h2>Recent Library Activity</h2>
+            <p class="muted small">Latest checkouts, returns, holds, and catalog additions.</p>
+            <div id="activity-list" class="activity-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Shared datalist for quick borrower autocomplete -->
+  <datalist id="patron-datalist"></datalist>
+
+  <!-- Modal: Add / Edit Book -->
+  <dialog id="book-modal" class="modal">
+    <form id="book-form" class="modal-card">
+      <div class="modal-header">
+        <h2 id="book-modal-title">Add Book to Catalog</h2>
+        <button type="button" class="icon-close" data-close-dialog="book-modal" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="isbn-bar">
+        <label class="grow">
+          <span>ISBN-10 or ISBN-13 (type or scan barcode)</span>
+          <input type="text" id="book-isbn" name="isbn" placeholder="e.g. 9780316381994" />
+        </label>
+        <div class="isbn-buttons">
+          <button type="button" id="btn-lookup-isbn" class="btn btn-secondary">Lookup ISBN</button>
+          <button type="button" id="btn-scan-isbn" class="btn btn-ghost">Scan Camera</button>
+        </div>
+      </div>
+      <div id="isbn-feedback" class="inline-alert hidden"></div>
+      <div id="scanner-box" class="scanner-box hidden">
+        <video id="scanner-video" playsinline muted></video>
+        <div class="scanner-overlay">
+          <span>Point webcam at book ISBN barcode</span>
+          <button type="button" id="btn-stop-scan" class="btn btn-secondary btn-sm">Stop Camera</button>
+        </div>
+      </div>
+
+      <input type="hidden" name="id" id="book-id" />
+      <div class="grid-2">
+        <label>
+          <span>Title *</span>
+          <input type="text" id="book-title" name="title" required placeholder="Book title" />
+        </label>
+        <label>
+          <span>Author</span>
+          <input type="text" id="book-author" name="author" placeholder="Author name(s)" />
+        </label>
+      </div>
+
+      <div class="grid-3">
+        <label>
+          <span>Dewey / Section</span>
+          <select id="book-dewey" name="dewey_code"></select>
+        </label>
+        <label>
+          <span>Genre / Subject</span>
+          <input type="text" id="book-genre" name="genre" placeholder="e.g. Fiction, Science" value="General" />
+        </label>
+        <label>
+          <span>Shelf / Bin Location</span>
+          <input type="text" id="book-shelf" name="shelf_location" placeholder="e.g. Shelf A-2, Red Bin" />
+        </label>
+      </div>
+
+      <div class="grid-4">
+        <label>
+          <span>Copies</span>
+          <input type="number" id="book-copies" name="total_copies" min="1" max="500" value="1" required />
+        </label>
+        <label>
+          <span>Year</span>
+          <input type="text" id="book-year" name="publish_year" placeholder="2024" />
+        </label>
+        <label>
+          <span>Pages</span>
+          <input type="number" id="book-pages" name="pages" min="1" placeholder="256" />
+        </label>
+        <label>
+          <span>Publisher</span>
+          <input type="text" id="book-publisher" name="publisher" placeholder="Publisher" />
+        </label>
+      </div>
+
+      <label>
+        <span>Cover Image URL (optional)</span>
+        <input type="url" id="book-cover" name="cover_url" placeholder="https://..." />
+      </label>
+
+      <label>
+        <span>Notes / Description</span>
+        <textarea id="book-description" name="description" rows="2" placeholder="Reading level, condition, or summary..."></textarea>
+      </label>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-dialog="book-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Book</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Quick Checkout -->
+  <dialog id="checkout-modal" class="modal">
+    <form id="checkout-form" class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Check Out Book</h2>
+        <button type="button" class="icon-close" data-close-dialog="checkout-modal" aria-label="Close">&times;</button>
+      </div>
+      <label>
+        <span>Book</span>
+        <select id="co-book-select" name="book_id" required></select>
+      </label>
+      <label>
+        <span>Borrower Name (pick existing or type a new name)</span>
+        <input type="text" id="co-patron-name" name="patron_name" list="patron-datalist" required placeholder="e.g. Maya Lin" />
+      </label>
+      <div class="grid-2">
+        <label>
+          <span>Class / Group (if new)</span>
+          <input type="text" id="co-group" name="group_label" placeholder="e.g. Grade 5" />
+        </label>
+        <label>
+          <span>Due Date</span>
+          <input type="date" id="co-due-date" name="due_date" required />
+        </label>
+      </div>
+      <div class="quick-days">
+        <span class="muted small">Quick duration:</span>
+        <button type="button" class="chip-btn" data-days="7">7 days</button>
+        <button type="button" class="chip-btn" data-days="14">14 days</button>
+        <button type="button" class="chip-btn" data-days="21">21 days</button>
+        <button type="button" class="chip-btn" data-days="30">30 days</button>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-dialog="checkout-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary">Confirm Check Out</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Place Hold -->
+  <dialog id="hold-modal" class="modal">
+    <form id="hold-form" class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Place Book Hold</h2>
+        <button type="button" class="icon-close" data-close-dialog="hold-modal" aria-label="Close">&times;</button>
+      </div>
+      <label>
+        <span>Book</span>
+        <select id="hold-book-select" name="book_id" required></select>
+      </label>
+      <label>
+        <span>Borrower Name</span>
+        <input type="text" id="hold-patron-name" name="patron_name" list="patron-datalist" required placeholder="Who is waiting for this book?" />
+      </label>
+      <label>
+        <span>Class / Group (if new)</span>
+        <input type="text" name="group_label" placeholder="e.g. Room 204" />
+      </label>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-dialog="hold-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add to Waitlist</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Add / Edit Patron -->
+  <dialog id="patron-modal" class="modal">
+    <form id="patron-form" class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2 id="patron-modal-title">Add Borrower</h2>
+        <button type="button" class="icon-close" data-close-dialog="patron-modal" aria-label="Close">&times;</button>
+      </div>
+      <input type="hidden" id="patron-id" name="id" />
+      <label>
+        <span>Full Name *</span>
+        <input type="text" id="patron-name" name="name" required placeholder="e.g. Sofia Patel" />
+      </label>
+      <div class="grid-2">
+        <label>
+          <span>Library Card #</span>
+          <input type="text" id="patron-card" name="card_number" placeholder="Auto-generated if blank" />
+        </label>
+        <label>
+          <span>Classroom / Group</span>
+          <input type="text" id="patron-group" name="group_label" placeholder="e.g. Grade 4 - Room 108" />
+        </label>
+      </div>
+      <label>
+        <span>Contact / Email (optional)</span>
+        <input type="text" id="patron-contact" name="contact" placeholder="Parent email or phone" />
+      </label>
+      <label>
+        <span>Notes</span>
+        <textarea id="patron-notes" name="notes" rows="2" placeholder="Optional borrower notes..."></textarea>
+      </label>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-dialog="patron-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Borrower</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal: Book Detail -->
+  <dialog id="book-detail-modal" class="modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="detail-book-title">Book Details</h2>
+        <button type="button" class="icon-close" data-close-dialog="book-detail-modal" aria-label="Close">&times;</button>
+      </div>
+      <div id="book-detail-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Patron Detail -->
+  <dialog id="patron-detail-modal" class="modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="detail-patron-title">Borrower Card</h2>
+        <button type="button" class="icon-close" data-close-dialog="patron-detail-modal" aria-label="Close">&times;</button>
+      </div>
+      <div id="patron-detail-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Modal: Library Settings & Export -->
+  <dialog id="settings-modal" class="modal">
+    <form id="settings-form" class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2>Library Settings &amp; Backup</h2>
+        <button type="button" class="icon-close" data-close-dialog="settings-modal" aria-label="Close">&times;</button>
+      </div>
+      <label>
+        <span>Library Name</span>
+        <input type="text" id="settings-library-name" name="library_name" required />
+      </label>
+      <div class="grid-2">
+        <label>
+          <span>Librarian Name</span>
+          <input type="text" id="settings-display-name" name="display_name" required />
+        </label>
+        <label>
+          <span>Default Loan Days</span>
+          <input type="number" id="settings-loan-days" name="default_loan_days" min="1" max="90" required />
+        </label>
+      </div>
+      <div class="backup-box">
+        <strong>Export &amp; Backup</strong>
+        <p class="muted small">Download a full backup of your books, borrowers, loans, and holds.</p>
+        <div class="backup-actions">
+          <a href="/api/export/csv" class="btn btn-secondary btn-sm">Download Catalog CSV</a>
+          <a href="/api/export/json" class="btn btn-ghost btn-sm">Download Full JSON</a>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-dialog="settings-modal">Close</button>
+        <button type="submit" class="btn btn-primary">Save Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
