@@ -235,6 +235,40 @@ class LibraryBackendTests(unittest.TestCase):
         self.assertTrue(isbn_lookup.is_valid_isbn_format("0394820371"))
         self.assertFalse(isbn_lookup.is_valid_isbn_format("12345"))
 
+    def test_postgres_compat_wrapper(self) -> None:
+        self.assertEqual(
+            db.get_database_url("postgres://user:pass@host/db"),
+            "postgresql://user:pass@host/db",
+        )
+
+        calls = []
+
+        class FakeCursor:
+            def fetchone(self):
+                return {"id": 42}
+
+        class FakeRawPg:
+            def execute(self, sql, params):
+                calls.append((sql, params))
+                return FakeCursor()
+
+            def commit(self):
+                pass
+
+            def close(self):
+                pass
+
+        compat = db._CompatConn(FakeRawPg(), is_postgres=True)
+        compat.execute("SELECT * FROM books WHERE user_id = ? AND id = ?", (1, 2))
+        self.assertEqual(calls[-1], ("SELECT * FROM books WHERE user_id = %s AND id = %s", (1, 2)))
+
+        new_id = compat.insert_id("INSERT INTO books (user_id, title) VALUES (?, ?)", (1, "Dune"))
+        self.assertEqual(new_id, 42)
+        self.assertEqual(
+            calls[-1],
+            ("INSERT INTO books (user_id, title) VALUES (%s, %s) RETURNING id", (1, "Dune")),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

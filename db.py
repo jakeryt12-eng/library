@@ -1,4 +1,4 @@
-"""SQLite database schema, authentication helpers, and library circulation logic."""
+"""Database schema (SQLite or PostgreSQL via DATABASE_URL), auth helpers, and library circulation logic."""
 
 from __future__ import annotations
 
@@ -11,7 +11,42 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:  # pragma: no cover
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "library.db"
+
+
+class _CompatConn:
+    """Thin wrapper normalizing SQLite and PostgreSQL connections."""
+
+    def __init__(self, raw: Any, is_postgres: bool) -> None:
+        self.raw = raw
+        self.is_postgres = is_postgres
+
+    def _sql(self, sql: str) -> str:
+        return sql.replace("?", "%s") if self.is_postgres else sql
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
+        return self.raw.execute(self._sql(sql), params)
+
+    def insert_id(self, sql: str, params: tuple[Any, ...] = ()) -> int:
+        if self.is_postgres:
+            cur = self.raw.execute(self._sql(sql).rstrip() + " RETURNING id", params)
+            row = cur.fetchone()
+            return int(row["id"])
+        cur = self.raw.execute(sql, params)
+        return int(cur.lastrowid)
+
+    def commit(self) -> None:
+        self.raw.commit()
+
+    def close(self) -> None:
+        self.raw.close()
 
 DEWEY_CLASSES = [
     ("FIC", "FIC - Fiction & Literature"),
@@ -59,112 +94,138 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(candidate, f"{salt}${expected}")
 
 
-def get_connection(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+def get_database_url(database_url: str | None = None) -> str:
+    url = (database_url if database_url is not None else os.environ.get("DATABASE_URL", "")).strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://") :]
+    return url
 
 
-def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
-    conn = get_connection(db_path)
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                display_name TEXT NOT NULL,
-                library_name TEXT NOT NULL DEFAULT 'Classroom Library',
-                password_hash TEXT NOT NULL,
-                default_loan_days INTEGER NOT NULL DEFAULT 14,
-                created_at TEXT NOT NULL
-            );
+def get_connection(
+    db_path: str | Path = DEFAULT_DB_PATH,
+    database_url: str | None = None,
+) -> _CompatConn:
+    pg_url = get_database_url(database_url)
+    if pg_url:
+        if psycopg is None:
+            raise RuntimeError("psycopg is required when DATABASE_URL is set. Install psycopg[binary].")
+        raw = psycopg.connect(pg_url, row_factory=dict_row, connect_timeout=10)
+        return _CompatConn(raw, is_postgres=True)
 
-            CREATE TABLE IF NOT EXISTS sessions (
-                token TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                created_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL
-            );
+    raw = sqlite3.connect(str(db_path), check_same_thread=False)
+    raw.row_factory = sqlite3.Row
+    raw.execute("PRAGMA foreign_keys = ON")
+    return _CompatConn(raw, is_postgres=False)
 
-            CREATE TABLE IF NOT EXISTS books (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                title TEXT NOT NULL,
-                author TEXT NOT NULL DEFAULT '',
-                isbn TEXT NOT NULL DEFAULT '',
-                publisher TEXT NOT NULL DEFAULT '',
-                publish_year TEXT NOT NULL DEFAULT '',
-                pages INTEGER,
-                genre TEXT NOT NULL DEFAULT 'General',
-                dewey_code TEXT NOT NULL DEFAULT '',
-                dewey_category TEXT NOT NULL DEFAULT '',
-                shelf_location TEXT NOT NULL DEFAULT '',
-                cover_url TEXT NOT NULL DEFAULT '',
-                description TEXT NOT NULL DEFAULT '',
-                total_copies INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
 
-            CREATE INDEX IF NOT EXISTS idx_books_user ON books(user_id);
-            CREATE INDEX IF NOT EXISTS idx_books_isbn ON books(user_id, isbn);
-
-            CREATE TABLE IF NOT EXISTS patrons (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                name TEXT NOT NULL,
-                card_number TEXT NOT NULL DEFAULT '',
-                group_label TEXT NOT NULL DEFAULT '',
-                contact TEXT NOT NULL DEFAULT '',
-                notes TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_patrons_user ON patrons(user_id);
-
-            CREATE TABLE IF NOT EXISTS loans (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                patron_id INTEGER NOT NULL REFERENCES patrons(id) ON DELETE CASCADE,
-                copy_number INTEGER NOT NULL DEFAULT 1,
-                checked_out_at TEXT NOT NULL,
-                due_date TEXT NOT NULL,
-                returned_at TEXT,
-                renewed_count INTEGER NOT NULL DEFAULT 0,
-                notes TEXT NOT NULL DEFAULT ''
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_loans_user_active ON loans(user_id, returned_at);
-            CREATE INDEX IF NOT EXISTS idx_loans_book ON loans(book_id, returned_at);
-            CREATE INDEX IF NOT EXISTS idx_loans_patron ON loans(patron_id, returned_at);
-
-            CREATE TABLE IF NOT EXISTS holds (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                patron_id INTEGER NOT NULL REFERENCES patrons(id) ON DELETE CASCADE,
-                status TEXT NOT NULL DEFAULT 'waiting',
-                created_at TEXT NOT NULL,
-                notified_at TEXT,
-                fulfilled_at TEXT
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_holds_book_status ON holds(book_id, status);
-
-            CREATE TABLE IF NOT EXISTS activity_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                action TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                book_id INTEGER,
-                patron_id INTEGER,
-                created_at TEXT NOT NULL
-            );
-            """
+def init_db(
+    db_path: str | Path = DEFAULT_DB_PATH,
+    database_url: str | None = None,
+) -> None:
+    conn = get_connection(db_path, database_url=database_url)
+    pk = "SERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    statements = [
+        f"""
+        CREATE TABLE IF NOT EXISTS users (
+            id {pk},
+            username TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            library_name TEXT NOT NULL DEFAULT 'Classroom Library',
+            password_hash TEXT NOT NULL,
+            default_loan_days INTEGER NOT NULL DEFAULT 14,
+            created_at TEXT NOT NULL
         )
+        """,
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username))",
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS books (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            author TEXT NOT NULL DEFAULT '',
+            isbn TEXT NOT NULL DEFAULT '',
+            publisher TEXT NOT NULL DEFAULT '',
+            publish_year TEXT NOT NULL DEFAULT '',
+            pages INTEGER,
+            genre TEXT NOT NULL DEFAULT 'General',
+            dewey_code TEXT NOT NULL DEFAULT '',
+            dewey_category TEXT NOT NULL DEFAULT '',
+            shelf_location TEXT NOT NULL DEFAULT '',
+            cover_url TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            total_copies INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_books_user ON books(user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_books_isbn ON books(user_id, isbn)",
+        f"""
+        CREATE TABLE IF NOT EXISTS patrons (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            card_number TEXT NOT NULL DEFAULT '',
+            group_label TEXT NOT NULL DEFAULT '',
+            contact TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_patrons_user ON patrons(user_id)",
+        f"""
+        CREATE TABLE IF NOT EXISTS loans (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            patron_id INTEGER NOT NULL REFERENCES patrons(id) ON DELETE CASCADE,
+            copy_number INTEGER NOT NULL DEFAULT 1,
+            checked_out_at TEXT NOT NULL,
+            due_date TEXT NOT NULL,
+            returned_at TEXT,
+            renewed_count INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_loans_user_active ON loans(user_id, returned_at)",
+        "CREATE INDEX IF NOT EXISTS idx_loans_book ON loans(book_id, returned_at)",
+        "CREATE INDEX IF NOT EXISTS idx_loans_patron ON loans(patron_id, returned_at)",
+        f"""
+        CREATE TABLE IF NOT EXISTS holds (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            patron_id INTEGER NOT NULL REFERENCES patrons(id) ON DELETE CASCADE,
+            status TEXT NOT NULL DEFAULT 'waiting',
+            created_at TEXT NOT NULL,
+            notified_at TEXT,
+            fulfilled_at TEXT
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_holds_book_status ON holds(book_id, status)",
+        f"""
+        CREATE TABLE IF NOT EXISTS activity_log (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            action TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            book_id INTEGER,
+            patron_id INTEGER,
+            created_at TEXT NOT NULL
+        )
+        """,
+    ]
+    try:
+        for stmt in statements:
+            conn.execute(stmt)
         conn.commit()
     finally:
         conn.close()
@@ -204,7 +265,7 @@ def create_user(
         raise ValueError("Password must be at least 4 characters.")
 
     existing = conn.execute(
-        "SELECT id FROM users WHERE username = ?",
+        "SELECT id FROM users WHERE LOWER(username) = LOWER(?)",
         (username,),
     ).fetchone()
     if existing:
@@ -212,7 +273,7 @@ def create_user(
 
     now = utc_now_iso()
     pw_hash = hash_password(password)
-    cur = conn.execute(
+    user_id = conn.insert_id(
         """
         INSERT INTO users (username, display_name, library_name, password_hash, default_loan_days, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
@@ -220,15 +281,14 @@ def create_user(
         (username, display_name, library_name, pw_hash, max(1, min(90, int(default_loan_days))), now),
     )
     conn.commit()
-    user_id = cur.lastrowid
     return get_user_by_id(conn, user_id)  # type: ignore[return-value]
 
 
 def authenticate_user(
-    conn: sqlite3.Connection, username: str, password: str
+    conn: Any, username: str, password: str
 ) -> dict[str, Any] | None:
     row = conn.execute(
-        "SELECT * FROM users WHERE username = ?",
+        "SELECT * FROM users WHERE LOWER(username) = LOWER(?)",
         (username.strip(),),
     ).fetchone()
     if not row or not verify_password(password, row["password_hash"]):
@@ -366,7 +426,7 @@ def list_books(
                (SELECT COUNT(*) FROM holds h WHERE h.book_id = b.id AND h.status IN ('waiting', 'ready')) AS active_holds_count
         FROM books b
         WHERE b.user_id = ?
-        ORDER BY b.title COLLATE NOCASE ASC, b.id DESC
+        ORDER BY LOWER(b.title) ASC, b.id DESC
         """,
         (user_id,),
     ).fetchall()
@@ -567,7 +627,7 @@ def create_book(conn: sqlite3.Connection, user_id: int, data: dict[str, Any]) ->
         data.get("dewey_category", ""),
     )
     now = utc_now_iso()
-    cur = conn.execute(
+    book_id = conn.insert_id(
         """
         INSERT INTO books (
             user_id, title, author, isbn, publisher, publish_year, pages,
@@ -595,7 +655,6 @@ def create_book(conn: sqlite3.Connection, user_id: int, data: dict[str, Any]) ->
             now,
         ),
     )
-    book_id = cur.lastrowid
     log_activity(conn, user_id, "book_added", f"Added \"{title}\" ({total_copies} copy/copies)", book_id=book_id)
     conn.commit()
     return get_book(conn, user_id, book_id)  # type: ignore[return-value]
@@ -704,7 +763,7 @@ def list_patrons(conn: sqlite3.Connection, user_id: int, search: str = "") -> li
                (SELECT COUNT(*) FROM holds h WHERE h.patron_id = p.id AND h.status IN ('waiting', 'ready')) AS active_holds_count
         FROM patrons p
         WHERE p.user_id = ?
-        ORDER BY p.name COLLATE NOCASE ASC
+        ORDER BY LOWER(p.name) ASC
         """,
         (user_id,),
     ).fetchall()
@@ -823,7 +882,7 @@ def create_patron(conn: sqlite3.Connection, user_id: int, data: dict[str, Any]) 
         raise ValueError("Patron name is required.")
     card_number = (data.get("card_number") or "").strip() or _next_card_number(conn, user_id)
     now = utc_now_iso()
-    cur = conn.execute(
+    pid = conn.insert_id(
         """
         INSERT INTO patrons (user_id, name, card_number, group_label, contact, notes, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -838,7 +897,6 @@ def create_patron(conn: sqlite3.Connection, user_id: int, data: dict[str, Any]) 
             now,
         ),
     )
-    pid = cur.lastrowid
     log_activity(conn, user_id, "patron_added", f"Registered borrower {name} ({card_number})", patron_id=pid)
     conn.commit()
     return get_patron(conn, user_id, pid)  # type: ignore[return-value]
@@ -912,7 +970,7 @@ def _resolve_or_create_patron(
     if not clean_name:
         raise ValueError("Please select a patron or enter a borrower name.")
     existing = conn.execute(
-        "SELECT * FROM patrons WHERE user_id = ? AND name = ? COLLATE NOCASE",
+        "SELECT * FROM patrons WHERE user_id = ? AND LOWER(name) = LOWER(?)",
         (user_id, clean_name),
     ).fetchone()
     if existing:
@@ -971,14 +1029,13 @@ def checkout_book(
         resolved_due = (date.today() + timedelta(days=days)).isoformat()
 
     now = utc_now_iso()
-    cur = conn.execute(
+    loan_id = conn.insert_id(
         """
         INSERT INTO loans (user_id, book_id, patron_id, copy_number, checked_out_at, due_date, notes)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
         (user_id, book["id"], patron["id"], copy_number, now, resolved_due, notes.strip()),
     )
-    loan_id = cur.lastrowid
 
     # Auto-fulfill any active hold for this patron + book
     conn.execute(
@@ -1233,14 +1290,13 @@ def place_hold(
         raise ValueError(f"{patron['name']} already has a copy of this book checked out.")
 
     now = utc_now_iso()
-    cur = conn.execute(
+    hold_id = conn.insert_id(
         """
         INSERT INTO holds (user_id, book_id, patron_id, status, created_at)
         VALUES (?, ?, ?, 'waiting', ?)
         """,
         (user_id, book["id"], patron["id"], now),
     )
-    hold_id = cur.lastrowid
     log_activity(
         conn,
         user_id,

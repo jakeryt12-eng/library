@@ -23,15 +23,20 @@ SESSION_COOKIE_NAME = "shelfwise_session"
 
 
 class LibraryApp:
-    """Thread-safe application state wrapper around SQLite."""
+    """Thread-safe application state wrapper around SQLite or PostgreSQL."""
 
-    def __init__(self, db_path: str | Path = db.DEFAULT_DB_PATH) -> None:
+    def __init__(
+        self,
+        db_path: str | Path = db.DEFAULT_DB_PATH,
+        database_url: str | None = None,
+    ) -> None:
         self.db_path = Path(db_path)
-        db.init_db(self.db_path)
+        self.database_url = database_url
+        db.init_db(self.db_path, database_url=self.database_url)
         self.lock = threading.RLock()
 
     def connect(self):
-        return db.get_connection(self.db_path)
+        return db.get_connection(self.db_path, database_url=self.database_url)
 
 
 class LibraryRequestHandler(BaseHTTPRequestHandler):
@@ -618,21 +623,25 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     db_path: str | Path = db.DEFAULT_DB_PATH,
+    database_url: str | None = None,
 ) -> ThreadingHTTPServer:
     httpd = ThreadingHTTPServer((host, port), LibraryRequestHandler)
-    httpd.app = LibraryApp(db_path=db_path)  # type: ignore[attr-defined]
+    httpd.app = LibraryApp(db_path=db_path, database_url=database_url)  # type: ignore[attr-defined]
     return httpd
 
 
 def main() -> None:
+    default_host = "0.0.0.0" if os.environ.get("RENDER") else "127.0.0.1"
     parser = argparse.ArgumentParser(description="Run ShelfWise Library Tracker")
-    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    parser.add_argument("--host", default=os.environ.get("HOST", default_host))
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
     parser.add_argument("--db", default=os.environ.get("LIBRARY_DB_PATH", str(db.DEFAULT_DB_PATH)))
     args = parser.parse_args()
 
+    pg_url = db.get_database_url()
+    backend = "PostgreSQL (DATABASE_URL)" if pg_url else f"SQLite ({args.db})"
     httpd = create_server(host=args.host, port=args.port, db_path=args.db)
-    print(f"ShelfWise Library Tracker running at http://{args.host}:{httpd.server_address[1]}")
+    print(f"ShelfWise Library Tracker running at http://{args.host}:{httpd.server_address[1]} [{backend}]", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
